@@ -22,7 +22,8 @@ export async function POST(req: Request) {
     // 疎通確認（保存前に必ず実行）
     // Affiliate ID が不正だと Application ID が正しくても 400 になるため、
     // まず Application ID 単体で確認し、その後 Affiliate ID を検証する。
-    const appId = applicationId.trim();
+    // ※ 未入力の項目は undefined で届くので、必ず既定値を挟む
+    const appId = (applicationId ?? "").trim();
     const affId = (affiliateId ?? "").trim();
 
     // Application ID が空でも Affiliate ID だけの保存を許す（商品URL取り込み用）
