@@ -74,10 +74,15 @@ function ConnectInner() {
     setBusy(id);
     setErr(null);
     try {
+      // 触っていない項目はキーが無いままになるので、
+      // そのフォームの全項目を空文字で埋めてから送る
+      const payload: Record<string, string> = {};
+      for (const f of FIELDS[id]) payload[f.key] = (values[f.key] ?? "").trim();
+
       const res = await fetch(`/api/connections/${id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify(payload),
       });
       const j = await res.json();
       if (!res.ok) throw new Error(j.error ?? "接続に失敗しました");

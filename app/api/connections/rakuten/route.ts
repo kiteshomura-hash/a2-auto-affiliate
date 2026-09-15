@@ -4,34 +4,34 @@ import { rankingWith } from "@/lib/rakuten";
 
 /**
  * 楽天は OAuth によるユーザーログインが存在しないため、
- * Application ID / Affiliate ID の2項目を受け取り、
- * その場で Ranking API へ1回だけ疎通確認してから暗号化保存する。
+ * Affiliate ID（必須）と Application ID（任意）を受け取る。
+ *
+ * Affiliate ID だけならリンク生成に使えるため、その場合は疎通確認なしで保存する。
+ * Application ID がある場合のみ Ranking API へ疎通確認する。
  */
 export async function POST(req: Request) {
   try {
-    const { applicationId, affiliateId } = await req.json();
-    const hasApp = typeof applicationId === "string" && applicationId.trim();
-    const hasAff = typeof affiliateId === "string" && affiliateId.trim();
-    if (!hasApp && !hasAff) {
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+
+    // どの型で届いても文字列に正規化する（undefined / null / 数値でも落ちない）
+    const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    const appId = str(body.applicationId);
+    const affId = str(body.affiliateId);
+
+    if (!appId && !affId) {
       return NextResponse.json(
-        { error: "Application ID または Affiliate ID を入力してください" },
+        { error: "AFFILIATE ID を入力してください" },
         { status: 400 }
       );
     }
 
-    // 疎通確認（保存前に必ず実行）
-    // Affiliate ID が不正だと Application ID が正しくても 400 になるため、
-    // まず Application ID 単体で確認し、その後 Affiliate ID を検証する。
-    // ※ 未入力の項目は undefined で届くので、必ず既定値を挟む
-    const appId = (applicationId ?? "").trim();
-    const affId = (affiliateId ?? "").trim();
-
-    // Application ID が空でも Affiliate ID だけの保存を許す（商品URL取り込み用）
-    if (!appId && affId) {
+    // Affiliate ID のみ：リンク生成専用として保存（楽天APIは使わない）
+    if (!appId) {
       await setSlot("rakuten", { applicationId: "", affiliateId: affId });
       return NextResponse.json({ ok: true, mode: "affiliate-only" });
     }
 
+    // Application ID があるなら疎通確認する
     await rankingWith(appId, "", 1);
 
     if (affId) {
@@ -41,7 +41,7 @@ export async function POST(req: Request) {
         return NextResponse.json(
           {
             error:
-              "Application ID は有効ですが、Affiliate ID が正しくありません。空欄のまま保存すればアフィリエイトなしで利用できます",
+              "Application ID は有効ですが、Affiliate ID が正しくありません。Affiliate ID だけで保存すればリンク生成に使えます",
           },
           { status: 400 }
         );
