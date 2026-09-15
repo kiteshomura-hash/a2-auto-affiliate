@@ -5,7 +5,9 @@ import { Dial } from "@/components/Dial";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import type { Item, HistoryEntry } from "@/lib/types";
 
-const RAKUTEN_LINK = /https?:\/\/(?:a\.r10\.to|hb\.afl\.rakuten\.co\.jp|item\.rakuten\.co\.jp)\/[^\s]+/g;
+// 楽天アフィリエイトのリンク（短縮・通常）と素の商品URLを拾う
+const RAKUTEN_LINK =
+  /https?:\/\/(?:(?:a\.)?r10\.to|hb\.afl\.rakuten\.co\.jp|affiliate\.rakuten\.co\.jp|item\.rakuten\.co\.jp)\/[^\s]+/g;
 const RANKING_URL = "https://ranking.rakuten.co.jp/daily/100227/";
 
 type Stage = 1 | 2 | 3 | 4;
@@ -46,6 +48,7 @@ export default function App() {
 
     // 進捗を1件ずつ進めるため、URLを個別に投げる
     const acc: Item[] = [];
+    const errs: string[] = [];
     for (let i = 0; i < urls.length; i++) {
       try {
         const res = await fetch("/api/import", {
@@ -53,20 +56,21 @@ export default function App() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ urls: [urls[i]] }),
         });
-        const j = await res.json();
-        if (!res.ok) throw new Error(j.error ?? "取り込みに失敗しました");
-        const it = (j.items as Item[])[0];
-        if (it) {
-          it.product.rank = i + 1;
-          acc.push(it);
-          setItems([...acc]);
-        }
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j.error ?? `取り込みに失敗 (${res.status})`);
+        const it = (j.items as Item[])?.[0];
+        if (!it) throw new Error("商品情報を取得できませんでした");
+        it.product.rank = i + 1;
+        acc.push(it);
+        setItems([...acc]);
       } catch (e) {
-        setError(`${i + 1}件目: ${(e as Error).message}`);
+        errs.push(`${i + 1}件目: ${(e as Error).message}`);
       }
       setGenDone(i + 1);
     }
     setBusy(false);
+    // 1件も作れなかった場合も理由を必ず表示する
+    if (errs.length) setError(errs.join(" / "));
     if (acc.length > 0) {
       setStage(4);
       setSheet("review");

@@ -12,8 +12,13 @@ import type { Product } from "./rakuten";
 
 const ITEM_URL = /^https?:\/\/item\.rakuten\.co\.jp\/([^/]+)\/([^/?#]+)/;
 
-/** 楽天アフィリエイトが発行する短縮リンク（a.r10.to / hb.afl.rakuten.co.jp） */
-const AFF_SHORT = /^https?:\/\/(a\.r10\.to|hb\.afl\.rakuten\.co\.jp)\//;
+/**
+ * 楽天アフィリエイトが発行する各種リンク。
+ *   a.r10.to / r10.to        : 短縮リンク
+ *   hb.afl.rakuten.co.jp     : 通常のアフィリエイトリンク
+ *   affiliate.rakuten.co.jp  : 管理画面からのリンク
+ */
+const AFF_SHORT = /^https?:\/\/(?:(?:a\.)?r10\.to|hb\.afl\.rakuten\.co\.jp|affiliate\.rakuten\.co\.jp)\//;
 
 export function parseItemUrl(url: string): { shopCode: string; itemId: string } | null {
   const m = url.trim().match(ITEM_URL);
@@ -29,6 +34,9 @@ export function isAffiliateLink(url: string): boolean {
 /**
  * 短縮リンクを辿って、実際の商品ページURLを得る。
  * 投稿には元の短縮リンク（＝成果が紐づくリンク）をそのまま使う。
+ *
+ * 楽天の短縮リンクは中間ページ（JSリダイレクト）を挟むことがあるため、
+ * 到達したURLが商品ページでない場合は本文から item.rakuten.co.jp を探す。
  */
 async function resolveShortLink(shortUrl: string): Promise<string> {
   const res = await fetch(shortUrl, {
@@ -37,11 +45,29 @@ async function resolveShortLink(shortUrl: string): Promise<string> {
       "User-Agent":
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
       "Accept-Language": "ja",
+      Accept: "text/html,application/xhtml+xml",
     },
   }).catch((e) => {
     throw new Error(`リンクを辿れません: ${e.message}`);
   });
-  return res.url;
+
+  // 通常はここで商品ページに着く
+  if (ITEM_URL.test(res.url)) return res.url;
+
+  // 中間ページだった場合、本文から商品ページURLを拾う
+  const buf = Buffer.from(await res.arrayBuffer());
+  const head = buf.subarray(0, 200000).toString("latin1");
+  const decoded = head.replace(/\\u002F/gi, "/").replace(/\\\//g, "/").replace(/&amp;/g, "&");
+  const m = decoded.match(/https?:\/\/item\.rakuten\.co\.jp\/[^\s"'<>)\\]+/);
+  if (m) return m[0];
+
+  // location ヘッダや meta refresh も見る
+  const meta = decoded.match(/<meta[^>]+http-equiv=["']?refresh["']?[^>]+url=([^"'>]+)/i);
+  if (meta && /item\.rakuten\.co\.jp/.test(meta[1])) return meta[1];
+
+  throw new Error(
+    `商品ページに到達できませんでした（到達先: ${res.url.slice(0, 60)}）。商品ページのURLを直接貼ってみてください`
+  );
 }
 
 /** アフィリエイトIDを付与したリンクを生成する */
@@ -130,7 +156,11 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
   const { count, average } = pickReview(html);
   const images = pickImages(html);
 
-  if (!name) throw new Error("商品名を読み取れませんでした。URLを確認してください");
+  if (!name) {
+    throw new Error(
+      `商品名を読み取れませんでした（取得先: ${clean.slice(0, 50)} / ${html.length}バイト受信）`
+    );
+  }
 
   return {
     rank: 0, // 手動取り込みでは順位なし。UI側で連番を振る
@@ -167,20 +197,35 @@ function cleanTitle(s: string): string {
 }
 
 function pickName(html: string): string {
+  // 1) og:title（最も安定）
   const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
   if (og) {
     const n = cleanTitle(og[1]);
     if (n.length > 3) return n;
   }
-  const t = html.match(/<title>([^<]+)<\/title>/i);
+  // 2) <title>
+  const t = html.match(/<title[^>]*>([^<]+)<\/title>/i);
   if (t) {
     const n = cleanTitle(t[1]);
     if (n.length > 3) return n;
   }
+  // 3) JSON-LD の name
   const ld = html.match(/"name"\s*:\s*"((?:[^"\\]|\\.)+)"/);
   if (ld) {
     const n = decode(ld[1].replace(/\\"/g, '"').replace(/\\\//g, "/"));
     if (n.length > 3 && !/楽天市場$/.test(n)) return n;
+  }
+  // 4) 商品名の見出し要素（新デザインのページ）
+  const h1 = html.match(/<h1[^>]*>([\s\S]{3,300}?)<\/h1>/i);
+  if (h1) {
+    const n = cleanTitle(h1[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " "));
+    if (n.length > 3) return n;
+  }
+  // 5) itemprop="name"
+  const ip = html.match(/itemprop=["']name["'][^>]*>([^<]{3,300})</i);
+  if (ip) {
+    const n = cleanTitle(ip[1]);
+    if (n.length > 3) return n;
   }
   return "";
 }
