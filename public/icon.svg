@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#090C10"/>
+  <rect x="56" y="56" width="400" height="400" fill="#0F141A" stroke="#1E2933" stroke-width="4"/>
+  <path d="M56 116 V56 H116" fill="none" stroke="#52E7FF" stroke-width="10"/>
+  <path d="M456 396 V456 H396" fill="none" stroke="#52E7FF" stroke-width="10"/>
+  <text x="256" y="300" font-family="ui-monospace, SF Mono, Menlo, monospace"
+        font-size="190" font-weight="700" fill="#52E7FF" text-anchor="middle">A</text>
+  <text x="366" y="230" font-family="ui-monospace, SF Mono, Menlo, monospace"
+        font-size="96" font-weight="700" fill="#FFB454" text-anchor="middle">2</text>
+</svg>
