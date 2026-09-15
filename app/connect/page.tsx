@@ -84,13 +84,13 @@ function ConnectInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const j = await res.json();
-      if (!res.ok) throw new Error(j.error ?? "接続に失敗しました");
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error ?? `接続に失敗しました (${res.status})`);
       setOpenForm(null);
       setValues({});
       await load();
     } catch (e) {
-      setErr({ id, msg: (e as Error).message });
+      setErr({ id, msg: `${(e as Error).message} [画面側]` });
     } finally {
       setBusy(null);
     }

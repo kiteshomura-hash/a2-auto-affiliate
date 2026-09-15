@@ -51,7 +51,13 @@ export async function POST(req: Request) {
     await setSlot("rakuten", { applicationId: appId, affiliateId: affId });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    return NextResponse.json({ error: (e as Error).message }, { status: 400 });
+    // どこで落ちたか分かるように出所を添える
+    const err = e as Error;
+    console.error("[rakuten connect]", err.stack ?? err.message);
+    return NextResponse.json(
+      { error: `${err.message}（保存処理で発生）` },
+      { status: 400 }
+    );
   }
 }
 
