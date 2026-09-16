@@ -50,35 +50,37 @@ const BROWSER_HEADERS: Record<string, string> = {
  * 短縮リンクを辿って、実際の商品ページURLを得る。
  * 投稿には元の短縮リンク（＝成果が紐づくリンク）をそのまま使う。
  *
- * 楽天の短縮リンクは中間ページ（JSリダイレクト）を挟むことがあるため、
- * 到達したURLが商品ページでない場合は本文から item.rakuten.co.jp を探す。
+ * HEADリクエストで転送先だけを取る（本文を読まないので速い）。
+ * 失敗したらGETで本文から探す。
  */
 async function resolveShortLink(shortUrl: string): Promise<string> {
-  const res = await fetch(shortUrl, {
-    redirect: "follow",
-    headers: BROWSER_HEADERS,
-    signal: AbortSignal.timeout(8000),
-  }).catch((e) => {
-    throw new Error(`リンクを辿れません: ${e.message}`);
-  });
+  // 1) manual にして Location ヘッダーだけを追う（最速）
+  let url = shortUrl;
+  for (let hop = 0; hop < 5; hop++) {
+    const r = await fetch(url, {
+      method: "GET",
+      redirect: "manual",
+      headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(20000),
+    }).catch(() => null);
+    if (!r) break;
 
-  // 通常はここで商品ページに着く
-  if (ITEM_URL.test(res.url)) return res.url;
+    const loc = r.headers.get("location");
+    if (loc) {
+      url = loc.startsWith("http") ? loc : new URL(loc, url).toString();
+      if (ITEM_URL.test(url)) return url;
+      continue;
+    }
+    // リダイレクトが終わった。本文から商品URLを探す
+    const text = await r.text().catch(() => "");
+    const decoded = text.replace(/\\u002F/gi, "/").replace(/\\\//g, "/").replace(/&amp;/g, "&");
+    const m = decoded.match(/https?:\/\/item\.rakuten\.co\.jp\/[^\s"'<>)\\]+/);
+    if (m) return m[0];
+    break;
+  }
 
-  // 中間ページだった場合、本文から商品ページURLを拾う
-  const buf = Buffer.from(await res.arrayBuffer());
-  const head = buf.subarray(0, 200000).toString("latin1");
-  const decoded = head.replace(/\\u002F/gi, "/").replace(/\\\//g, "/").replace(/&amp;/g, "&");
-  const m = decoded.match(/https?:\/\/item\.rakuten\.co\.jp\/[^\s"'<>)\\]+/);
-  if (m) return m[0];
-
-  // location ヘッダや meta refresh も見る
-  const meta = decoded.match(/<meta[^>]+http-equiv=["']?refresh["']?[^>]+url=([^"'>]+)/i);
-  if (meta && /item\.rakuten\.co\.jp/.test(meta[1])) return meta[1];
-
-  throw new Error(
-    `商品ページに到達できませんでした（到達先: ${res.url.slice(0, 60)}）。商品ページのURLを直接貼ってみてください`
-  );
+  if (ITEM_URL.test(url)) return url;
+  throw new Error(`商品ページに到達できませんでした（${url.slice(0, 60)}）`);
 }
 
 /** アフィリエイトIDを付与したリンクを生成する */
@@ -131,7 +133,7 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
     ? `https://item.rakuten.co.jp/${parsedPage.shopCode}/${parsedPage.itemId}/`
     : pageUrl;
 
-  // 時間制限があるため試行は2回まで。各回にタイムアウトを設ける
+  // 試行は2回まで。タイムアウトは余裕を持たせる
   let html = "";
   const sc = parsedPage?.shopCode ?? "";
   const ic = parsedPage?.itemId ?? "";
@@ -142,7 +144,7 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
       cache: "no-store",
       redirect: "follow",
       headers: BROWSER_HEADERS,
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(20000),
     }).catch(() => null);
     if (!res || !res.ok) continue;
 

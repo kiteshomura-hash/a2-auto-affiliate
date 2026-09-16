@@ -10,3 +10,11 @@
 # Next.js を Netlify Functions として動かす公式プラグイン
 [[plugins]]
   package = "@netlify/plugin-nextjs"
+
+# 外部サイトの取得とAI生成に時間がかかるため、実行時間を延長する
+# （Netlify の既定は10秒。無料プランでも 26秒まで指定可能）
+[functions]
+  included_files = []
+
+[functions."___netlify-handler"]
+  timeout = 26
