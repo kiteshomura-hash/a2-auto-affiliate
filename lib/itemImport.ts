@@ -54,27 +54,37 @@ const BROWSER_HEADERS: Record<string, string> = {
  * 失敗したらGETで本文から探す。
  */
 async function resolveShortLink(shortUrl: string): Promise<string> {
-  // 1) manual にして Location ヘッダーだけを追う（最速）
   let url = shortUrl;
-  for (let hop = 0; hop < 5; hop++) {
+  for (let hop = 0; hop < 4; hop++) {
     const r = await fetch(url, {
-      method: "GET",
+      method: "HEAD",
       redirect: "manual",
-      headers: BROWSER_HEADERS,
-      signal: AbortSignal.timeout(20000),
+      headers: { "User-Agent": BROWSER_HEADERS["User-Agent"] },
+      signal: AbortSignal.timeout(5000),
     }).catch(() => null);
-    if (!r) break;
 
-    const loc = r.headers.get("location");
-    if (loc) {
-      url = loc.startsWith("http") ? loc : new URL(loc, url).toString();
-      if (ITEM_URL.test(url)) return url;
-      continue;
+    if (r) {
+      const loc = r.headers.get("location");
+      if (loc) {
+        url = loc.startsWith("http") ? loc : new URL(loc, url).toString();
+        if (ITEM_URL.test(url)) return url;
+        continue;
+      }
     }
-    // リダイレクトが終わった。本文から商品URLを探す
-    const text = await r.text().catch(() => "");
-    const decoded = text.replace(/\\u002F/gi, "/").replace(/\\\//g, "/").replace(/&amp;/g, "&");
-    const m = decoded.match(/https?:\/\/item\.rakuten\.co\.jp\/[^\s"'<>)\\]+/);
+
+    // HEAD が使えない場合は GET で本文から探す
+    const g = await fetch(url, {
+      redirect: "follow",
+      headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+    if (!g) break;
+    if (ITEM_URL.test(g.url)) return g.url;
+    const text = await g.text().catch(() => "");
+    const m = text
+      .replace(/\\u002F/gi, "/")
+      .replace(/\\\//g, "/")
+      .match(/https?:\/\/item\.rakuten\.co\.jp\/[^\s"'<>)\\]+/);
     if (m) return m[0];
     break;
   }
@@ -133,25 +143,11 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
     ? `https://item.rakuten.co.jp/${parsedPage.shopCode}/${parsedPage.itemId}/`
     : pageUrl;
 
-  // 楽天はデータセンターからの直接アクセスを弾くことがあるため、
-  // 複数の取得経路を順に試す
+  // 楽天はデータセンターからのアクセスを弾くため、
+  // 検索エンジン向けの経路のみを使う（robots.txt で item/ は許可されている）。
+  // 経路を増やすと時間切れ(502)になるため1本に絞る。
   let html = "";
-  const sc = parsedPage?.shopCode ?? "";
-  const ic = parsedPage?.itemId ?? "";
-
   const attempts: Array<{ url: string; headers: Record<string, string> }> = [
-    // 1) 通常のブラウザとして
-    { url: clean, headers: BROWSER_HEADERS },
-    // 2) スマートフォンのUA（別系統のサーバーに振られることがある）
-    {
-      url: clean,
-      headers: {
-        ...BROWSER_HEADERS,
-        "User-Agent":
-          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
-      },
-    },
-    // 3) 検索エンジンのクローラーとして（robots.txt で item/ は許可されている）
     {
       url: clean,
       headers: {
@@ -161,11 +157,6 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
         "Accept-Language": "ja",
       },
     },
-    // 4) 公開プロキシ経由（Netlify のIPを隠す）
-    {
-      url: `https://r.jina.ai/${clean}`,
-      headers: { Accept: "text/plain", "X-Return-Format": "html" },
-    },
   ];
 
   for (const a of attempts) {
@@ -173,7 +164,7 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
       cache: "no-store",
       redirect: "follow",
       headers: a.headers,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(9000),
     }).catch(() => null);
     if (!res || !res.ok) continue;
 
