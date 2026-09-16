@@ -1,0 +1,12 @@
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  # Apple 社内レジストリを使わないよう明示（Netlify は社外ネットワーク）
+  NPM_CONFIG_REGISTRY = "https://registry.npmjs.org/"
+  NODE_VERSION = "22"
+
+# Next.js を Netlify Functions として動かす公式プラグイン
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
