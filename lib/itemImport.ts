@@ -132,13 +132,12 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
 
   // 楽天が空レスポンスを返す場合があるため、複数の経路で再試行する
   let html = "";
-  const shop = parsedPage?.shopCode ?? "";
-  const item = parsedPage?.itemId ?? "";
+  const sc = parsedPage?.shopCode ?? "";
+  const ic = parsedPage?.itemId ?? "";
   const attempts = [
     clean,
     `${clean}?force_site=pc`,
-    // スマホ版ドメイン（構成が単純で通りやすい）
-    shop && item ? `https://item.rakuten.co.jp/${shop}/${item}/?s-id=sp_pc_search_itemlist` : "",
+    sc && ic ? `https://item.rakuten.co.jp/${sc}/${ic}/?s-id=sp_pc_search_itemlist` : "",
   ].filter(Boolean);
 
   for (const target of attempts) {
