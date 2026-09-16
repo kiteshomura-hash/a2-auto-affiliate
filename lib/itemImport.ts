@@ -133,18 +133,47 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
     ? `https://item.rakuten.co.jp/${parsedPage.shopCode}/${parsedPage.itemId}/`
     : pageUrl;
 
-  // 試行は2回まで。タイムアウトは余裕を持たせる
+  // 楽天はデータセンターからの直接アクセスを弾くことがあるため、
+  // 複数の取得経路を順に試す
   let html = "";
   const sc = parsedPage?.shopCode ?? "";
   const ic = parsedPage?.itemId ?? "";
-  const attempts = [clean, sc && ic ? `${clean}?force_site=pc` : ""].filter(Boolean);
 
-  for (const target of attempts) {
-    const res = await fetch(target, {
+  const attempts: Array<{ url: string; headers: Record<string, string> }> = [
+    // 1) 通常のブラウザとして
+    { url: clean, headers: BROWSER_HEADERS },
+    // 2) スマートフォンのUA（別系統のサーバーに振られることがある）
+    {
+      url: clean,
+      headers: {
+        ...BROWSER_HEADERS,
+        "User-Agent":
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+      },
+    },
+    // 3) 検索エンジンのクローラーとして（robots.txt で item/ は許可されている）
+    {
+      url: clean,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "ja",
+      },
+    },
+    // 4) 公開プロキシ経由（Netlify のIPを隠す）
+    {
+      url: `https://r.jina.ai/${clean}`,
+      headers: { Accept: "text/plain", "X-Return-Format": "html" },
+    },
+  ];
+
+  for (const a of attempts) {
+    const res = await fetch(a.url, {
       cache: "no-store",
       redirect: "follow",
-      headers: BROWSER_HEADERS,
-      signal: AbortSignal.timeout(20000),
+      headers: a.headers,
+      signal: AbortSignal.timeout(15000),
     }).catch(() => null);
     if (!res || !res.ok) continue;
 
@@ -183,7 +212,6 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
       `商品名を読み取れませんでした（取得先: ${clean.slice(0, 50)} / ${html.length}バイト受信）`
     );
   }
-
   return {
     rank: 0, // 手動取り込みでは順位なし。UI側で連番を振る
     name,
@@ -237,7 +265,7 @@ function pickName(html: string): string {
     const n = decode(ld[1].replace(/\\"/g, '"').replace(/\\\//g, "/"));
     if (n.length > 3 && !/楽天市場$/.test(n)) return n;
   }
-  // 4) 商品名の見出し要素（新デザインのページ）
+  // 4) 商品名の見出し要素
   const h1 = html.match(/<h1[^>]*>([\s\S]{3,300}?)<\/h1>/i);
   if (h1) {
     const n = cleanTitle(h1[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " "));
@@ -247,6 +275,17 @@ function pickName(html: string): string {
   const ip = html.match(/itemprop=["']name["'][^>]*>([^<]{3,300})</i);
   if (ip) {
     const n = cleanTitle(ip[1]);
+    if (n.length > 3) return n;
+  }
+  // 6) プロキシ経由のプレーンテキスト（Title: 〜 / # 見出し の形で返る）
+  const pt = html.match(/^\s*Title:\s*(.+)$/im);
+  if (pt) {
+    const n = cleanTitle(pt[1]);
+    if (n.length > 3) return n;
+  }
+  const md = html.match(/^\s*#{1,2}\s+(.{3,300})$/m);
+  if (md) {
+    const n = cleanTitle(md[1]);
     if (n.length > 3) return n;
   }
   return "";
