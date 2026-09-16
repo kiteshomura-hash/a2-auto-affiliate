@@ -57,6 +57,7 @@ async function resolveShortLink(shortUrl: string): Promise<string> {
   const res = await fetch(shortUrl, {
     redirect: "follow",
     headers: BROWSER_HEADERS,
+    signal: AbortSignal.timeout(8000),
   }).catch((e) => {
     throw new Error(`リンクを辿れません: ${e.message}`);
   });
@@ -130,21 +131,18 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
     ? `https://item.rakuten.co.jp/${parsedPage.shopCode}/${parsedPage.itemId}/`
     : pageUrl;
 
-  // 楽天が空レスポンスを返す場合があるため、複数の経路で再試行する
+  // 時間制限があるため試行は2回まで。各回にタイムアウトを設ける
   let html = "";
   const sc = parsedPage?.shopCode ?? "";
   const ic = parsedPage?.itemId ?? "";
-  const attempts = [
-    clean,
-    `${clean}?force_site=pc`,
-    sc && ic ? `https://item.rakuten.co.jp/${sc}/${ic}/?s-id=sp_pc_search_itemlist` : "",
-  ].filter(Boolean);
+  const attempts = [clean, sc && ic ? `${clean}?force_site=pc` : ""].filter(Boolean);
 
   for (const target of attempts) {
     const res = await fetch(target, {
       cache: "no-store",
       redirect: "follow",
       headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(8000),
     }).catch(() => null);
     if (!res || !res.ok) continue;
 

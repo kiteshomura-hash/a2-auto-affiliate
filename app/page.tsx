@@ -46,22 +46,34 @@ export default function App() {
     setGenDone(0);
     setPostDone(0);
 
-    // 進捗を1件ずつ進めるため、URLを個別に投げる
+    // Netlify の関数は10秒で打ち切られるため、
+    // 「取得」と「生成」を別リクエストに分けて1回を短く保つ
     const acc: Item[] = [];
     const errs: string[] = [];
     for (let i = 0; i < urls.length; i++) {
       try {
-        const res = await fetch("/api/import", {
+        // 1) 商品情報の取得
+        const r1 = await fetch("/api/fetch-item", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ urls: [urls[i]] }),
+          body: JSON.stringify({ url: urls[i] }),
         });
-        const j = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(j.error ?? `取り込みに失敗 (${res.status})`);
-        const it = (j.items as Item[])?.[0];
-        if (!it) throw new Error("商品情報を取得できませんでした");
-        it.product.rank = i + 1;
-        acc.push(it);
+        const j1 = await r1.json().catch(() => ({}));
+        if (!r1.ok) throw new Error(j1.error ?? `商品取得に失敗 (${r1.status})`);
+        const product = j1.product;
+        if (!product?.name) throw new Error("商品情報を取得できませんでした");
+
+        // 2) 投稿文の生成
+        const r2 = await fetch("/api/compose", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ product, hookIndex: i }),
+        });
+        const j2 = await r2.json().catch(() => ({}));
+        if (!r2.ok) throw new Error(j2.error ?? `生成に失敗 (${r2.status})`);
+
+        product.rank = i + 1;
+        acc.push({ product, x: j2.x, threads: j2.threads, scores: j2.scores } as Item);
         setItems([...acc]);
       } catch (e) {
         errs.push(`${i + 1}件目: ${(e as Error).message}`);

@@ -150,8 +150,15 @@ const SYSTEM = `あなたは日本語のSNS運用担当者です。楽天市場�
 【X版】短文。箇条書きを使う。全体で280文字以内に収める。
 【Threads版】箇条書きを使わず、同じ内容を地の文でつなげた読み物調にする。3〜4段落程度。
 
+【自己採点】作った投稿を自分で採点し、scores に含めること。
+- hook: 冒頭の一文で読者の手が止まるか（0〜100）
+- clarity: 商品の内容と価格が誤解なく伝わるか（0〜100）
+- trust: 誇張や未確認の事実がなく、開示が適切か（0〜100）
+- click: リンクを押したくなる動機が作れているか（0〜100）
+- spam: スパムらしさ。絵文字過多・煽りは高くなる（低いほど良い・0〜100）
+
 出力は次のJSON形式のみ:
-{"x":"...","threads":"..."}`;
+{"x":"...","threads":"...","scores":{"hook":85,"clarity":90,"trust":95,"click":80,"spam":10}}`;
 
 function userPrompt(p: Product, hookType: string): string {
   return `【商品データ】
@@ -179,6 +186,7 @@ const EXEMPLAR: Msg = {
     x: "骨を取る手間、まるごと消せます⚡\n\n骨取り済みの塩さば、1kgで約20切れ入り。焼くだけで主菜が完成する🐟\n\n✓骨なし\n✓小分け冷凍\n✓20切れ入り\n\n¥2,480／★4.4（1,203件）\n\n#時短ごはん #楽天ランキング\nhttps://a.r10.to/example\n※アフィリエイトリンクを含みます",
     threads:
       "楽天の食品ランキングを覗いたら、骨取り済みの塩さばが上位に入っていました🐟\n\n1kgで約20切れ、冷凍で小分けになっているので、使う分だけ出して焼くだけ。骨を取る作業がまるごと省けるのは、想像より快適です。\n\nレビューは★4.4（1,203件）。平日の主菜に迷ったときの、頼れる選択肢になりそうです。\n\n👉 https://a.r10.to/example\n※アフィリエイトリンクを含みます",
+    scores: { hook: 88, clarity: 92, trust: 95, click: 80, spam: 10 },
   }),
 };
 
@@ -191,7 +199,7 @@ export async function generatePost(p: Product, hookIndex: number): Promise<Gener
     { role: "user", content: userPrompt(p, hookType) },
   ]);
 
-  let parsed: { x?: string; threads?: string };
+  let parsed: { x?: string; threads?: string; scores?: Partial<Scores> };
   try {
     parsed = JSON.parse(stripFence(raw));
   } catch {
@@ -199,7 +207,17 @@ export async function generatePost(p: Product, hookIndex: number): Promise<Gener
   }
   const x = enforceTail(capEmoji(parsed.x ?? "", 3), p.affiliateUrl);
   const threads = enforceTail(capEmoji(parsed.threads ?? "", 3), p.affiliateUrl);
-  const scores = await scorePost(x, threads);
+
+  // スコアは同じ応答に含めてもらう（別呼び出しにすると時間が倍かかる）
+  const clamp = (n: unknown) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
+  const s = parsed.scores ?? {};
+  const scores: Scores = {
+    hook: clamp(s.hook),
+    clarity: clamp(s.clarity),
+    trust: clamp(s.trust),
+    click: clamp(s.click),
+    spam: clamp(s.spam),
+  };
   return { x, threads, scores };
 }
 
