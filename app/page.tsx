@@ -22,9 +22,10 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [modal, setModal] = useState<{ text: string; run: () => void } | null>(null);
-  const [sheet, setSheet] = useState<"input" | "review" | "history" | null>(null);
+  const [sheet, setSheet] = useState<"input" | "review" | "history" | "manual" | null>(null);
   const [reviewIndex, setReviewIndex] = useState(0);
   const [plat, setPlat] = useState<"x" | "threads">("x");
+  const [manual, setManual] = useState({ name: "", price: "", shop: "", features: "" });
 
   const urls = (urlText.match(RAKUTEN_LINK) ?? []).slice(0, 5);
 
@@ -87,6 +88,38 @@ export default function App() {
       setStage(4);
       setSheet("review");
       setReviewIndex(0);
+    } else if (urls.length > 0) {
+      // 自動取得が全滅したら手入力へ誘導する
+      setSheet("manual");
+    }
+  }
+
+  /** 手入力した商品情報から生成する（自動取得が失敗した場合の確実な経路） */
+  async function generateManual() {
+    if (!manual.name.trim() || urls.length === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/manual", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...manual, url: urls[0], hookIndex: items.length }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error ?? `生成に失敗 (${res.status})`);
+      const it = { product: j.product, x: j.x, threads: j.threads, scores: j.scores } as Item;
+      it.product.rank = items.length + 1;
+      const next = [...items, it];
+      setItems(next);
+      setGenDone(next.length);
+      setManual({ name: "", price: "", shop: "", features: "" });
+      setStage(4);
+      setSheet("review");
+      setReviewIndex(next.length - 1);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -369,6 +402,72 @@ export default function App() {
             </div>
           </div>
         )}
+      </div>
+
+      {/* ── シート：手入力（自動取得が失敗した場合） ── */}
+      <div className={`sheet${sheet === "manual" ? " open" : ""}`}>
+        <div className="sheet-bar">
+          <span className="mono">ENTER PRODUCT INFO</span>
+          <button className="sheet-x" onClick={() => setSheet(null)}>
+            ✕
+          </button>
+        </div>
+        <div className="sheet-body">
+          <p className="sheet-note">
+            楽天がサーバーからの自動取得を拒否しました。商品ページを見ながら入力してください。
+            <br />
+            リンクは貼り付けたものがそのまま使われます。
+          </p>
+
+          <div className="conn-form">
+            <label htmlFor="m-name">商品名（必須）</label>
+            <input
+              id="m-name"
+              type="text"
+              value={manual.name}
+              onChange={(e) => setManual({ ...manual, name: e.target.value })}
+              placeholder="骨取りサバ切身 1kg 訳あり"
+            />
+
+            <label htmlFor="m-price">価格</label>
+            <input
+              id="m-price"
+              type="text"
+              inputMode="numeric"
+              value={manual.price}
+              onChange={(e) => setManual({ ...manual, price: e.target.value })}
+              placeholder="2990"
+            />
+
+            <label htmlFor="m-shop">ショップ名</label>
+            <input
+              id="m-shop"
+              type="text"
+              value={manual.shop}
+              onChange={(e) => setManual({ ...manual, shop: e.target.value })}
+              placeholder="越前かに職人甲羅組"
+            />
+
+            <label htmlFor="m-feat">特徴（／区切りで3つほど）</label>
+            <input
+              id="m-feat"
+              type="text"
+              value={manual.features}
+              onChange={(e) => setManual({ ...manual, features: e.target.value })}
+              placeholder="骨取り済み ／ 冷凍便 ／ 送料無料"
+            />
+          </div>
+
+          <div className="sheet-actions">
+            <button
+              className="btn btn-primary"
+              disabled={busy || !manual.name.trim()}
+              onClick={generateManual}
+            >
+              {busy ? "生成中…" : "▶ この内容で生成"}
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* ── シート：履歴 ── */}
