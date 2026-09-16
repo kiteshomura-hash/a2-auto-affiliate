@@ -31,6 +31,21 @@ export function isAffiliateLink(url: string): boolean {
   return AFF_SHORT.test(url.trim());
 }
 
+/** 楽天が空レスポンスを返さないよう、ブラウザに近いヘッダーを送る */
+const BROWSER_HEADERS: Record<string, string> = {
+  "User-Agent":
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+  "Accept-Language": "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7",
+  "Cache-Control": "no-cache",
+  Pragma: "no-cache",
+  "Upgrade-Insecure-Requests": "1",
+  "Sec-Fetch-Dest": "document",
+  "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Site": "none",
+  "Sec-Fetch-User": "?1",
+};
+
 /**
  * 短縮リンクを辿って、実際の商品ページURLを得る。
  * 投稿には元の短縮リンク（＝成果が紐づくリンク）をそのまま使う。
@@ -41,12 +56,7 @@ export function isAffiliateLink(url: string): boolean {
 async function resolveShortLink(shortUrl: string): Promise<string> {
   const res = await fetch(shortUrl, {
     redirect: "follow",
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
-      "Accept-Language": "ja",
-      Accept: "text/html,application/xhtml+xml",
-    },
+    headers: BROWSER_HEADERS,
   }).catch((e) => {
     throw new Error(`リンクを辿れません: ${e.message}`);
   });
@@ -120,34 +130,47 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
     ? `https://item.rakuten.co.jp/${parsedPage.shopCode}/${parsedPage.itemId}/`
     : pageUrl;
 
-  const res = await fetch(clean, {
-    cache: "no-store",
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
-      "Accept-Language": "ja",
-    },
-  }).catch((e) => {
-    throw new Error(`商品ページを取得できません: ${e.message}`);
-  });
-  if (!res.ok) throw new Error(`商品ページの取得に失敗 (${res.status})`);
+  // 楽天が空レスポンスを返す場合があるため、複数の経路で再試行する
+  let html = "";
+  const shop = parsedPage?.shopCode ?? "";
+  const item = parsedPage?.itemId ?? "";
+  const attempts = [
+    clean,
+    `${clean}?force_site=pc`,
+    // スマホ版ドメイン（構成が単純で通りやすい）
+    shop && item ? `https://item.rakuten.co.jp/${shop}/${item}/?s-id=sp_pc_search_itemlist` : "",
+  ].filter(Boolean);
 
-  // 楽天の商品ページは EUC-JP のことがある。charset を見て正しくデコードする
-  const buf = Buffer.from(await res.arrayBuffer());
-  const head = buf.subarray(0, 4000).toString("latin1");
-  const ctype = res.headers.get("content-type") ?? "";
-  const declared =
-    /charset=["']?([\w-]+)/i.exec(ctype)?.[1] ?? /charset=["']?([\w-]+)/i.exec(head)?.[1] ?? "utf-8";
+  for (const target of attempts) {
+    const res = await fetch(target, {
+      cache: "no-store",
+      redirect: "follow",
+      headers: BROWSER_HEADERS,
+    }).catch(() => null);
+    if (!res || !res.ok) continue;
 
-  let charset = declared.toLowerCase();
-  if (charset === "shift_jis" || charset === "sjis" || charset === "x-sjis") charset = "shift-jis";
-  if (charset === "euc_jp") charset = "euc-jp";
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 500) continue; // 空・ブロックされた応答は捨てる
 
-  let html: string;
-  try {
-    html = new TextDecoder(charset).decode(buf);
-  } catch {
-    html = buf.toString("utf8");
+    // 楽天の商品ページは EUC-JP のことがある。charset を見て正しくデコードする
+    const rawHead = buf.subarray(0, 4000).toString("latin1");
+    const ctype = res.headers.get("content-type") ?? "";
+    const declared =
+      /charset=["']?([\w-]+)/i.exec(ctype)?.[1] ?? /charset=["']?([\w-]+)/i.exec(rawHead)?.[1] ?? "utf-8";
+    let charset = declared.toLowerCase();
+    if (charset === "shift_jis" || charset === "sjis" || charset === "x-sjis") charset = "shift-jis";
+    if (charset === "euc_jp") charset = "euc-jp";
+
+    try {
+      html = new TextDecoder(charset).decode(buf);
+    } catch {
+      html = buf.toString("utf8");
+    }
+    if (html.length > 500) break;
+  }
+
+  if (!html) {
+    throw new Error(`商品ページを取得できませんでした（${clean.slice(0, 50)}）`);
   }
 
   const name = pickName(html);
