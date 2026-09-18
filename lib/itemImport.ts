@@ -143,11 +143,11 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
     ? `https://item.rakuten.co.jp/${parsedPage.shopCode}/${parsedPage.itemId}/`
     : pageUrl;
 
-  // 楽天はデータセンターからのアクセスを弾くため、
-  // 検索エンジン向けの経路のみを使う（robots.txt で item/ は許可されている）。
-  // 経路を増やすと時間切れ(502)になるため1本に絞る。
+  // 楽天はデータセンターからのアクセスを弾くため、経路を順に試す。
+  // 直接が失敗してもプロキシで取得できるようにする。
   let html = "";
   const attempts: Array<{ url: string; headers: Record<string, string> }> = [
+    // 1) 検索エンジンとして（robots.txt で item/ は許可されている）
     {
       url: clean,
       headers: {
@@ -157,6 +157,13 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
         "Accept-Language": "ja",
       },
     },
+    // 2) テキスト抽出プロキシ（Netlify のIPを経由しないので通りやすい）
+    { url: `https://r.jina.ai/${clean}`, headers: { Accept: "text/plain" } },
+    // 3) 別系統のプロキシ
+    {
+      url: `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(clean)}`,
+      headers: { Accept: "text/html" },
+    },
   ];
 
   for (const a of attempts) {
@@ -164,7 +171,7 @@ export async function fetchItemByUrl(rawUrl: string): Promise<Product> {
       cache: "no-store",
       redirect: "follow",
       headers: a.headers,
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(7000),
     }).catch(() => null);
     if (!res || !res.ok) continue;
 
