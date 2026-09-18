@@ -27,7 +27,7 @@ export default function App() {
   const [reviewIndex, setReviewIndex] = useState(0);
   const [plat, setPlat] = useState<"x" | "threads">("x");
 
-  const urls = (urlText.match(RAKUTEN_LINK) ?? []).slice(0, 5);
+  const urls = (urlText.match(RAKUTEN_LINK) ?? []).slice(0, 10);
 
   const loadHistory = useCallback(async () => {
     const r = await fetch("/api/history", { cache: "no-store" });
@@ -50,51 +50,62 @@ export default function App() {
     const acc: Item[] = [];
     const errs: string[] = [];
     for (let i = 0; i < urls.length; i++) {
-      try {
-        // 1) リンクを解決して商品ページのHTMLを取得
-        const r1 = await fetch("/api/resolve", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: urls[i] }),
-        });
-        const j1 = await r1.json().catch(() => ({}));
-        if (!r1.ok) throw new Error(j1.error ?? `取得に失敗 (${r1.status})`);
+      // Gemini の無料枠は1分15回。連続実行で上限に当たらないよう間隔を置く
+      if (i > 0) await new Promise((r) => setTimeout(r, 4500));
 
-        // 2) HTMLから商品情報を抜き出す
-        const picked = pickFromHtml(j1.html);
-        if (!picked.name) throw new Error("商品名を読み取れませんでした");
+      // 一時的な失敗（混雑・レート制限）は1回だけ作り直す
+      let lastError = "";
+      let done = false;
+      for (let retry = 0; retry < 2 && !done; retry++) {
+        if (retry > 0) await new Promise((r) => setTimeout(r, 8000));
+        try {
+          // 1) リンクを解決して商品ページのHTMLを取得
+          const r1 = await fetch("/api/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: urls[i] }),
+          });
+          const j1 = await r1.json().catch(() => ({}));
+          if (!r1.ok) throw new Error(j1.error ?? `取得に失敗 (${r1.status})`);
 
-        // 3) 投稿文を生成（リンクは貼られたものをそのまま使う）
-        const r2 = await fetch("/api/compose", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            product: {
-              name: picked.name,
-              price: picked.price ? `¥${Number(picked.price).toLocaleString("ja-JP")}` : "",
-              priceValue: Number(picked.price) || 0,
-              shop: picked.shop,
-              features: picked.features,
-              affiliateUrl: j1.postUrl,
-              review: "",
-              imageUrl: null,
-              itemCode: j1.pageUrl,
-              rank: i + 1,
-            },
-            url: j1.postUrl,
-            hookIndex: i,
-          }),
-        });
-        const j2 = await r2.json().catch(() => ({}));
-        if (!r2.ok) throw new Error(j2.error ?? `生成に失敗 (${r2.status})`);
+          // 2) HTMLから商品情報を抜き出す
+          const picked = pickFromHtml(j1.html);
+          if (!picked.name) throw new Error("商品名を読み取れませんでした");
 
-        const prod = j2.product;
-        prod.rank = i + 1;
-        acc.push({ product: prod, x: j2.x, threads: j2.threads, scores: j2.scores } as Item);
-        setItems([...acc]);
-      } catch (e) {
-        errs.push(`${i + 1}件目: ${(e as Error).message}`);
+          // 3) 投稿文を生成（リンクは貼られたものをそのまま使う）
+          const r2 = await fetch("/api/compose", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              product: {
+                name: picked.name,
+                price: picked.price ? `¥${Number(picked.price).toLocaleString("ja-JP")}` : "",
+                priceValue: Number(picked.price) || 0,
+                shop: picked.shop,
+                features: picked.features,
+                affiliateUrl: j1.postUrl,
+                review: "",
+                imageUrl: null,
+                itemCode: j1.pageUrl,
+                rank: i + 1,
+              },
+              url: j1.postUrl,
+              hookIndex: i,
+            }),
+          });
+          const j2 = await r2.json().catch(() => ({}));
+          if (!r2.ok) throw new Error(j2.error ?? `生成に失敗 (${r2.status})`);
+
+          const prod = j2.product;
+          prod.rank = i + 1;
+          acc.push({ product: prod, x: j2.x, threads: j2.threads, scores: j2.scores } as Item);
+          setItems([...acc]);
+          done = true;
+        } catch (e) {
+          lastError = (e as Error).message;
+        }
       }
+      if (!done) errs.push(`${i + 1}件目: ${lastError}`);
       setGenDone(i + 1);
     }
     setBusy(false);
@@ -113,6 +124,8 @@ export default function App() {
     setPostDone(0);
     let n = 0;
     for (let i = 0; i < items.length; i++) {
+      // Buffer への連続投稿で弾かれないよう間隔を置く
+      if (i > 0) await new Promise((r) => setTimeout(r, 2500));
       const it = items[i];
       try {
         const res = await fetch("/api/publish", {
@@ -164,7 +177,7 @@ export default function App() {
     if (stage === 2) {
       return {
         progress: urls.length,
-        total: 5,
+        total: 10,
         label: urls.length ? `${urls.length}件 貼り付け済み` : "リンクを貼る",
         sublabel: "STEP 2 / 4",
         icon: urls.length ? String(urls.length) : "＋",
@@ -266,7 +279,7 @@ export default function App() {
         </div>
         <div className="sheet-body">
           <p className="sheet-note">
-            楽天アフィリエイトで発行したリンク（a.r10.to/…）を1行に1つ・最大5件
+            楽天アフィリエイトで発行したリンク（a.r10.to/…）を1行に1つ・最大10件
           </p>
           <textarea
             className="url-input"
@@ -277,7 +290,7 @@ export default function App() {
             autoCapitalize="off"
           />
           <div className="sheet-actions">
-            <span className={`mono sheet-count${urls.length ? " on" : ""}`}>{urls.length} / 5</span>
+            <span className={`mono sheet-count${urls.length ? " on" : ""}`}>{urls.length} / 10</span>
             <button
               className="btn btn-primary"
               disabled={urls.length === 0}
