@@ -10,8 +10,14 @@ export type Generated = { x: string; threads: string; scores: Scores };
  */
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
-// 実測で利用可能と確認済みのモデル（/api/probe で確認した一覧に存在）
-const GEMINI_MODEL = "gemini-2.5-flash-lite";
+// 実際に生成成功を確認済みのモデルを先頭に。
+// 404（提供終了・新規非対応）になったら次の候補へ自動で切り替える。
+const GEMINI_MODELS = [
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-flash-latest",
+  "gemini-2.5-flash",
+];
 
 type Msg = { role: string; content: string };
 
@@ -53,15 +59,19 @@ async function geminiChat(messages: Msg[]): Promise<string> {
     },
   });
 
-  // サーバー上限26秒に収めるため、再試行はせず1回で20秒まで待つ
-  const MAX = 1;
+  // モデルを順に試す。404（提供終了）なら次の候補へ自動で切り替える。
+  // 全体で26秒に収めるため、経過時間を見ながら進める。
+  const started = Date.now();
   let lastErr = "";
-  for (let attempt = 0; attempt < MAX; attempt++) {
-    const res = await fetch(`${GEMINI_BASE}/models/${GEMINI_MODEL}:generateContent?key=${key}`, {
+
+  for (const model of GEMINI_MODELS) {
+    if (Date.now() - started > 19000) break;
+
+    const res = await fetch(`${GEMINI_BASE}/models/${model}:generateContent?key=${key}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(18000),
     }).catch((e) => {
       lastErr =
         e.name === "TimeoutError"
@@ -74,28 +84,35 @@ async function geminiChat(messages: Msg[]): Promise<string> {
     if (res.ok) {
       const j = await res.json();
       const text = j.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error("Geminiから応答がありません");
+      if (!text) {
+        lastErr = "Geminiから応答がありません";
+        continue;
+      }
       return text;
     }
 
-    // 400 は「キーが無効」だけでなく「モデル名が違う」「リクエストが不正」でも起きる。
-    // 原因が分かるように本文をそのまま見せる。
-    if (res.status === 400 || res.status === 403) {
-      const detail = await res.text().catch(() => "");
-      const msg = /API key|API_KEY_INVALID|PERMISSION_DENIED/i.test(detail)
-        ? "Gemini APIキーが正しくありません"
-        : `Geminiが拒否しました (${res.status}): ${detail.replace(/\s+/g, " ").slice(0, 140)}`;
-      throw new Error(msg);
-    }
+    const detail = await res.text().catch(() => "");
+
+    // モデルが使えない場合は次の候補へ
     if (res.status === 404) {
-      const detail = await res.text().catch(() => "");
-      throw new Error(`モデルが見つかりません: ${detail.replace(/\s+/g, " ").slice(0, 140)}`);
+      lastErr = `モデル ${model} は利用できません`;
+      continue;
+    }
+
+    // キーの問題は候補を変えても直らないので即座に知らせる
+    if (/API key|API_KEY_INVALID|PERMISSION_DENIED/i.test(detail)) {
+      throw new Error("Gemini APIキーが正しくありません");
+    }
+
+    if (res.status === 400 || res.status === 403) {
+      lastErr = `Geminiが拒否 (${res.status}): ${detail.replace(/\s+/g, " ").slice(0, 100)}`;
+      continue;
     }
     if (res.status === 503 || res.status === 429 || res.status >= 500) {
       lastErr = res.status === 503 ? "Geminiが混雑しています" : `Geminiエラー (${res.status})`;
-      continue; // 再試行
+      continue;
     }
-    throw new Error(`Geminiエラー (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    lastErr = `Geminiエラー (${res.status}): ${detail.replace(/\s+/g, " ").slice(0, 100)}`;
   }
   throw new Error(`${lastErr}。しばらく待ってから再試行してください`);
 }
