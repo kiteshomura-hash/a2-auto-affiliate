@@ -15,7 +15,7 @@ export async function GET() {
 
   return NextResponse.json(
     {
-      build: "2026-09-18-v12-proxy",
+      build: "2026-09-18-v13-browser-fetch",
       host,
       commit:
         process.env.COMMIT_REF?.slice(0, 8) ??

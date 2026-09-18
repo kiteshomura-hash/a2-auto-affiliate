@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Dial } from "@/components/Dial";
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { fetchProductInBrowser } from "@/lib/browserFetch";
 import type { Item, HistoryEntry } from "@/lib/types";
 
 // 楽天アフィリエイトのリンク（短縮・通常）と素の商品URLを拾う
@@ -47,34 +48,51 @@ export default function App() {
     setGenDone(0);
     setPostDone(0);
 
-    // Netlify の関数は10秒で打ち切られるため、
-    // 「取得」と「生成」を別リクエストに分けて1回を短く保つ
+    // 楽天はサーバーからのアクセスを拒否するため、
+    // 商品情報の取得はブラウザ（この端末）で行う。
     const acc: Item[] = [];
     const errs: string[] = [];
     for (let i = 0; i < urls.length; i++) {
       try {
-        // 1) 商品情報の取得
-        const r1 = await fetch("/api/fetch-item", {
+        // 1) 短縮リンク → 商品ページURL（サーバーで解決）
+        const r1 = await fetch("/api/resolve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: urls[i] }),
         });
         const j1 = await r1.json().catch(() => ({}));
-        if (!r1.ok) throw new Error(j1.error ?? `商品取得に失敗 (${r1.status})`);
-        const product = j1.product;
-        if (!product?.name) throw new Error("商品情報を取得できませんでした");
+        if (!r1.ok) throw new Error(j1.error ?? `リンク解決に失敗 (${r1.status})`);
 
-        // 2) 投稿文の生成
-        const r2 = await fetch("/api/compose", {
+        // 2) 商品情報をブラウザで取得
+        const picked = await fetchProductInBrowser(j1.pageUrl);
+
+        // 3) 投稿文を生成（リンクは貼られたものをそのまま使う）
+        const r3 = await fetch("/api/compose", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ product, hookIndex: i }),
+          body: JSON.stringify({
+            product: {
+              name: picked.name,
+              price: picked.price ? `¥${Number(picked.price).toLocaleString("ja-JP")}` : "",
+              priceValue: Number(picked.price) || 0,
+              shop: picked.shop,
+              features: picked.features,
+              affiliateUrl: j1.postUrl,
+              review: "",
+              imageUrl: null,
+              itemCode: j1.pageUrl,
+              rank: i + 1,
+            },
+            url: j1.postUrl,
+            hookIndex: i,
+          }),
         });
-        const j2 = await r2.json().catch(() => ({}));
-        if (!r2.ok) throw new Error(j2.error ?? `生成に失敗 (${r2.status})`);
+        const j3 = await r3.json().catch(() => ({}));
+        if (!r3.ok) throw new Error(j3.error ?? `生成に失敗 (${r3.status})`);
 
-        product.rank = i + 1;
-        acc.push({ product, x: j2.x, threads: j2.threads, scores: j2.scores } as Item);
+        const prod = j3.product;
+        prod.rank = i + 1;
+        acc.push({ product: prod, x: j3.x, threads: j3.threads, scores: j3.scores } as Item);
         setItems([...acc]);
       } catch (e) {
         errs.push(`${i + 1}件目: ${(e as Error).message}`);
