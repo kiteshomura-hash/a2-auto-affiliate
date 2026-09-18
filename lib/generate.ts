@@ -10,7 +10,8 @@ export type Generated = { x: string; threads: string; scores: Scores };
  */
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
-const GEMINI_MODEL = "gemini-3.6-flash";
+// 実測で最も速いモデル。Flash-Lite は Flash より応答が速い
+const GEMINI_MODEL = "gemini-flash-lite-latest";
 
 type Msg = { role: string; content: string };
 
@@ -44,22 +45,30 @@ async function geminiChat(messages: Msg[]): Promise<string> {
   const body = JSON.stringify({
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
     contents,
-    generationConfig: { temperature: 0.9, responseMimeType: "application/json" },
+    generationConfig: {
+      temperature: 0.9,
+      responseMimeType: "application/json",
+      // 出力量に上限を設けて生成時間を短縮する
+      maxOutputTokens: 900,
+      // 思考に時間を使わせない（Flash系で応答が速くなる）
+      thinkingConfig: { thinkingBudget: 0 },
+    },
   });
 
-  // サーバーの実行上限（26秒）を超えないよう、再試行は1回だけ・待機は短く
-  const MAX = 2;
+  // サーバー上限26秒に収めるため、再試行はせず1回で20秒まで待つ
+  const MAX = 1;
   let lastErr = "";
   for (let attempt = 0; attempt < MAX; attempt++) {
-    if (attempt > 0) await sleep(800);
-
     const res = await fetch(`${GEMINI_BASE}/models/${GEMINI_MODEL}:generateContent?key=${key}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(20000),
     }).catch((e) => {
-      lastErr = e.name === "TimeoutError" ? "Geminiの応答が遅すぎます" : `接続エラー: ${e.message}`;
+      lastErr =
+        e.name === "TimeoutError"
+          ? "生成に時間がかかりすぎました。もう一度お試しください"
+          : `接続エラー: ${e.message}`;
       return null;
     });
     if (!res) continue;
