@@ -10,8 +10,8 @@ export type Generated = { x: string; threads: string; scores: Scores };
  */
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
-// 実測で最も速いモデル。Flash-Lite は Flash より応答が速い
-const GEMINI_MODEL = "gemini-flash-lite-latest";
+// 実測で利用可能と確認済みのモデル（/api/probe で確認した一覧に存在）
+const GEMINI_MODEL = "gemini-2.5-flash-lite";
 
 type Msg = { role: string; content: string };
 
@@ -50,8 +50,6 @@ async function geminiChat(messages: Msg[]): Promise<string> {
       responseMimeType: "application/json",
       // 出力量に上限を設けて生成時間を短縮する
       maxOutputTokens: 900,
-      // 思考に時間を使わせない（Flash系で応答が速くなる）
-      thinkingConfig: { thinkingBudget: 0 },
     },
   });
 
@@ -80,7 +78,19 @@ async function geminiChat(messages: Msg[]): Promise<string> {
       return text;
     }
 
-    if (res.status === 400 || res.status === 403) throw new Error("Gemini APIキーが正しくありません");
+    // 400 は「キーが無効」だけでなく「モデル名が違う」「リクエストが不正」でも起きる。
+    // 原因が分かるように本文をそのまま見せる。
+    if (res.status === 400 || res.status === 403) {
+      const detail = await res.text().catch(() => "");
+      const msg = /API key|API_KEY_INVALID|PERMISSION_DENIED/i.test(detail)
+        ? "Gemini APIキーが正しくありません"
+        : `Geminiが拒否しました (${res.status}): ${detail.replace(/\s+/g, " ").slice(0, 140)}`;
+      throw new Error(msg);
+    }
+    if (res.status === 404) {
+      const detail = await res.text().catch(() => "");
+      throw new Error(`モデルが見つかりません: ${detail.replace(/\s+/g, " ").slice(0, 140)}`);
+    }
     if (res.status === 503 || res.status === 429 || res.status >= 500) {
       lastErr = res.status === 503 ? "Geminiが混雑しています" : `Geminiエラー (${res.status})`;
       continue; // 再試行
