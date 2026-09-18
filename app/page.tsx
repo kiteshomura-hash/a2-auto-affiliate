@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Dial } from "@/components/Dial";
 import { ConfirmModal } from "@/components/ConfirmModal";
-import { fetchProductInBrowser } from "@/lib/browserFetch";
+import { pickFromHtml } from "@/lib/browserFetch";
 import type { Item, HistoryEntry } from "@/lib/types";
 
 // 楽天アフィリエイトのリンク（短縮・通常）と素の商品URLを拾う
@@ -23,10 +23,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [modal, setModal] = useState<{ text: string; run: () => void } | null>(null);
-  const [sheet, setSheet] = useState<"input" | "review" | "history" | "manual" | null>(null);
+  const [sheet, setSheet] = useState<"input" | "review" | "history" | null>(null);
   const [reviewIndex, setReviewIndex] = useState(0);
   const [plat, setPlat] = useState<"x" | "threads">("x");
-  const [manual, setManual] = useState({ name: "", price: "", shop: "", features: "" });
 
   const urls = (urlText.match(RAKUTEN_LINK) ?? []).slice(0, 5);
 
@@ -48,26 +47,25 @@ export default function App() {
     setGenDone(0);
     setPostDone(0);
 
-    // 楽天はサーバーからのアクセスを拒否するため、
-    // 商品情報の取得はブラウザ（この端末）で行う。
     const acc: Item[] = [];
     const errs: string[] = [];
     for (let i = 0; i < urls.length; i++) {
       try {
-        // 1) 短縮リンク → 商品ページURL（サーバーで解決）
+        // 1) リンクを解決して商品ページのHTMLを取得
         const r1 = await fetch("/api/resolve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: urls[i] }),
         });
         const j1 = await r1.json().catch(() => ({}));
-        if (!r1.ok) throw new Error(j1.error ?? `リンク解決に失敗 (${r1.status})`);
+        if (!r1.ok) throw new Error(j1.error ?? `取得に失敗 (${r1.status})`);
 
-        // 2) 商品情報をブラウザで取得
-        const picked = await fetchProductInBrowser(j1.pageUrl);
+        // 2) HTMLから商品情報を抜き出す
+        const picked = pickFromHtml(j1.html);
+        if (!picked.name) throw new Error("商品名を読み取れませんでした");
 
         // 3) 投稿文を生成（リンクは貼られたものをそのまま使う）
-        const r3 = await fetch("/api/compose", {
+        const r2 = await fetch("/api/compose", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -87,12 +85,12 @@ export default function App() {
             hookIndex: i,
           }),
         });
-        const j3 = await r3.json().catch(() => ({}));
-        if (!r3.ok) throw new Error(j3.error ?? `生成に失敗 (${r3.status})`);
+        const j2 = await r2.json().catch(() => ({}));
+        if (!r2.ok) throw new Error(j2.error ?? `生成に失敗 (${r2.status})`);
 
-        const prod = j3.product;
+        const prod = j2.product;
         prod.rank = i + 1;
-        acc.push({ product: prod, x: j3.x, threads: j3.threads, scores: j3.scores } as Item);
+        acc.push({ product: prod, x: j2.x, threads: j2.threads, scores: j2.scores } as Item);
         setItems([...acc]);
       } catch (e) {
         errs.push(`${i + 1}件目: ${(e as Error).message}`);
@@ -100,44 +98,11 @@ export default function App() {
       setGenDone(i + 1);
     }
     setBusy(false);
-    // 1件も作れなかった場合も理由を必ず表示する
     if (errs.length) setError(errs.join(" / "));
     if (acc.length > 0) {
       setStage(4);
       setSheet("review");
       setReviewIndex(0);
-    } else if (urls.length > 0) {
-      // 自動取得が全滅したら手入力へ誘導する
-      setSheet("manual");
-    }
-  }
-
-  /** 手入力した商品情報から生成する（自動取得が失敗した場合の確実な経路） */
-  async function generateManual() {
-    if (!manual.name.trim() || urls.length === 0) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/manual", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...manual, url: urls[0], hookIndex: items.length }),
-      });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j.error ?? `生成に失敗 (${res.status})`);
-      const it = { product: j.product, x: j.x, threads: j.threads, scores: j.scores } as Item;
-      it.product.rank = items.length + 1;
-      const next = [...items, it];
-      setItems(next);
-      setGenDone(next.length);
-      setManual({ name: "", price: "", shop: "", features: "" });
-      setStage(4);
-      setSheet("review");
-      setReviewIndex(next.length - 1);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -179,7 +144,7 @@ export default function App() {
     setItems((prev) => prev.map((it, i) => (i === reviewIndex ? { ...it, [field]: value } : it)));
   }
 
-  /* ---------- ダイヤルの状態 ---------- */
+  /* ---------- ダイヤル ---------- */
   const dial = (() => {
     if (stage === 1) {
       return {
@@ -241,7 +206,6 @@ export default function App() {
 
   return (
     <div className="stage">
-      {/* ヘッダー */}
       <header className="stage-head">
         <div className="brand">
           <div className="brand-mark">
@@ -257,13 +221,9 @@ export default function App() {
         </a>
       </header>
 
-      {/* 中央のダイヤル */}
       <main className="stage-main">
         <Dial {...dial} busy={busy} />
-
         {error && <div className="stage-err mono">! {error}</div>}
-
-        {/* ステップのドット */}
         <div className="dots">
           {([1, 2, 3, 4] as Stage[]).map((s) => (
             <button
@@ -280,13 +240,8 @@ export default function App() {
         </div>
       </main>
 
-      {/* 下部の操作 */}
       <nav className="stage-foot">
-        <button
-          className="foot-btn mono"
-          onClick={() => setSheet("input")}
-          disabled={busy}
-        >
+        <button className="foot-btn mono" onClick={() => setSheet("input")} disabled={busy}>
           LINKS<b>{urls.length}</b>
         </button>
         <button
@@ -301,7 +256,7 @@ export default function App() {
         </button>
       </nav>
 
-      {/* ── シート：リンク入力 ── */}
+      {/* ── リンク入力 ── */}
       <div className={`sheet${sheet === "input" ? " open" : ""}`}>
         <div className="sheet-bar">
           <span className="mono">PASTE AFFILIATE LINKS</span>
@@ -337,7 +292,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* ── シート：生成結果の確認 ── */}
+      {/* ── 生成結果 ── */}
       <div className={`sheet${sheet === "review" ? " open" : ""}`}>
         <div className="sheet-bar">
           <span className="mono">
@@ -422,73 +377,7 @@ export default function App() {
         )}
       </div>
 
-      {/* ── シート：手入力（自動取得が失敗した場合） ── */}
-      <div className={`sheet${sheet === "manual" ? " open" : ""}`}>
-        <div className="sheet-bar">
-          <span className="mono">ENTER PRODUCT INFO</span>
-          <button className="sheet-x" onClick={() => setSheet(null)}>
-            ✕
-          </button>
-        </div>
-        <div className="sheet-body">
-          <p className="sheet-note">
-            楽天がサーバーからの自動取得を拒否しました。商品ページを見ながら入力してください。
-            <br />
-            リンクは貼り付けたものがそのまま使われます。
-          </p>
-
-          <div className="conn-form">
-            <label htmlFor="m-name">商品名（必須）</label>
-            <input
-              id="m-name"
-              type="text"
-              value={manual.name}
-              onChange={(e) => setManual({ ...manual, name: e.target.value })}
-              placeholder="骨取りサバ切身 1kg 訳あり"
-            />
-
-            <label htmlFor="m-price">価格</label>
-            <input
-              id="m-price"
-              type="text"
-              inputMode="numeric"
-              value={manual.price}
-              onChange={(e) => setManual({ ...manual, price: e.target.value })}
-              placeholder="2990"
-            />
-
-            <label htmlFor="m-shop">ショップ名</label>
-            <input
-              id="m-shop"
-              type="text"
-              value={manual.shop}
-              onChange={(e) => setManual({ ...manual, shop: e.target.value })}
-              placeholder="越前かに職人甲羅組"
-            />
-
-            <label htmlFor="m-feat">特徴（／区切りで3つほど）</label>
-            <input
-              id="m-feat"
-              type="text"
-              value={manual.features}
-              onChange={(e) => setManual({ ...manual, features: e.target.value })}
-              placeholder="骨取り済み ／ 冷凍便 ／ 送料無料"
-            />
-          </div>
-
-          <div className="sheet-actions">
-            <button
-              className="btn btn-primary"
-              disabled={busy || !manual.name.trim()}
-              onClick={generateManual}
-            >
-              {busy ? "生成中…" : "▶ この内容で生成"}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* ── シート：履歴 ── */}
+      {/* ── 履歴 ── */}
       <div className={`sheet${sheet === "history" ? " open" : ""}`}>
         <div className="sheet-bar">
           <span className="mono">POST HISTORY</span>

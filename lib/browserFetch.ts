@@ -72,28 +72,3 @@ export function pickFromHtml(html: string): Picked {
   return { name, price, shop, features };
 }
 
-/**
- * ブラウザから商品ページを取得して解析する。
- * CORS で直接取れないため、プロキシ経由でHTMLを得る。
- */
-export async function fetchProductInBrowser(url: string): Promise<Picked> {
-  const proxies = [
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-    `https://corsproxy.io/?${encodeURIComponent(url)}`,
-    `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(url)}`,
-  ];
-
-  for (const p of proxies) {
-    try {
-      const res = await fetch(p, { signal: AbortSignal.timeout(12000) });
-      if (!res.ok) continue;
-      const html = await res.text();
-      if (html.length < 500) continue;
-      const picked = pickFromHtml(html);
-      if (picked.name.length > 3) return picked;
-    } catch {
-      /* 次のプロキシへ */
-    }
-  }
-  throw new Error("商品情報を取得できませんでした");
-}
