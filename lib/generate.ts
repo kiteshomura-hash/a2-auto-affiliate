@@ -47,19 +47,22 @@ async function geminiChat(messages: Msg[]): Promise<string> {
     generationConfig: { temperature: 0.9, responseMimeType: "application/json" },
   });
 
-  // 503（高負荷）と429（レート）は指数バックオフで再試行する
-  const MAX = 4;
+  // サーバーの実行上限（26秒）を超えないよう、再試行は1回だけ・待機は短く
+  const MAX = 2;
   let lastErr = "";
   for (let attempt = 0; attempt < MAX; attempt++) {
-    if (attempt > 0) await sleep(1500 * 2 ** (attempt - 1));
+    if (attempt > 0) await sleep(800);
 
     const res = await fetch(`${GEMINI_BASE}/models/${GEMINI_MODEL}:generateContent?key=${key}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
+      signal: AbortSignal.timeout(9000),
     }).catch((e) => {
-      throw new Error(`Geminiに接続できません: ${e.message}`);
+      lastErr = e.name === "TimeoutError" ? "Geminiの応答が遅すぎます" : `接続エラー: ${e.message}`;
+      return null;
     });
+    if (!res) continue;
 
     if (res.ok) {
       const j = await res.json();
@@ -192,10 +195,9 @@ const EXEMPLAR: Msg = {
 
 export async function generatePost(p: Product, hookIndex: number): Promise<Generated> {
   const hookType = HOOK_TYPES[hookIndex % HOOK_TYPES.length];
+  // 時間短縮のため正解例は送らない（規則は SYSTEM に集約済み）
   const raw = await chat([
     { role: "system", content: SYSTEM },
-    EXEMPLAR_Q,
-    EXEMPLAR,
     { role: "user", content: userPrompt(p, hookType) },
   ]);
 

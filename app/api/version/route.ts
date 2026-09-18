@@ -15,7 +15,7 @@ export async function GET() {
 
   return NextResponse.json(
     {
-      build: "2026-09-18-v16-line-ua",
+      build: "2026-09-18-v17-fast-gen",
       host,
       commit:
         process.env.COMMIT_REF?.slice(0, 8) ??
