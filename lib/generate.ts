@@ -54,8 +54,8 @@ async function geminiChat(messages: Msg[]): Promise<string> {
     generationConfig: {
       temperature: 0.9,
       responseMimeType: "application/json",
-      // 出力量に上限を設けて生成時間を短縮する
-      maxOutputTokens: 900,
+      // 出力を切らないよう十分な上限にする（900では途中で切れてJSONが壊れた）
+      maxOutputTokens: 4096,
     },
   });
 
@@ -241,7 +241,12 @@ export async function generatePost(p: Product, hookIndex: number): Promise<Gener
   try {
     parsed = JSON.parse(stripFence(raw));
   } catch {
-    throw new Error("生成結果の解析に失敗しました");
+    // JSONが途中で切れた場合でも、x と threads を救い出す
+    const salvaged = salvage(raw);
+    if (!salvaged.x && !salvaged.threads) {
+      throw new Error(`生成結果を読み取れませんでした: ${raw.replace(/\s+/g, " ").slice(0, 80)}`);
+    }
+    parsed = salvaged;
   }
   const x = enforceTail(capEmoji(parsed.x ?? "", 3), p.affiliateUrl);
   const threads = enforceTail(capEmoji(parsed.threads ?? "", 3), p.affiliateUrl);
@@ -281,6 +286,33 @@ function capEmoji(text: string, max: number): string {
 /** ```json ... ``` で包まれて返ることがあるので剥がす */
 function stripFence(s: string): string {
   return s.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+}
+
+/**
+ * JSONが途中で切れた応答から x / threads を取り出す。
+ * "x": "....." の形を正規表現で拾い、エスケープを戻す。
+ */
+function salvage(raw: string): { x?: string; threads?: string; scores?: Partial<Scores> } {
+  const s = stripFence(raw);
+  const grab = (key: string): string | undefined => {
+    // "key": "本文" を、エスケープされた引用符を考慮して取る
+    const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`, "s");
+    const m = s.match(re);
+    if (!m) return undefined;
+    return m[1]
+      .replace(/\\n/g, "\n")
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, "\\")
+      .trim();
+  };
+
+  const scores: Partial<Scores> = {};
+  for (const k of ["hook", "clarity", "trust", "click", "spam"] as const) {
+    const m = s.match(new RegExp(`"${k}"\\s*:\\s*(\\d+)`));
+    if (m) scores[k] = Number(m[1]);
+  }
+
+  return { x: grab("x"), threads: grab("threads"), scores };
 }
 
 /** リンクと開示文の欠落を機械的に補正する（生成の揺れに対する保険） */
