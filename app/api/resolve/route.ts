@@ -6,9 +6,11 @@ export const maxDuration = 26;
 /**
  * リンクを解決して商品ページのHTMLを返す。
  *
- * 時間切れ(502)を防ぐため、試行は2回だけ・各3秒で打ち切る。
- * Twitterbot は楽天が共有カード配信のために通す必要があるので最優先。
+ * 実測（/api/probe）の結果、楽天が通すのは LINE のクローラー UA のみ。
+ * 他のUA（Twitterbot / Googlebot / ブラウザ）は応答しない。
  */
+const UA_LINE = "facebookexternalhit/1.1;line-poker/1.0";
+
 export async function POST(req: Request) {
   const started = Date.now();
   try {
@@ -27,12 +29,11 @@ export async function POST(req: Request) {
     } else if (isAffiliateLink(input)) {
       let cur = input;
       for (let hop = 0; hop < 4; hop++) {
-        if (Date.now() - started > 10000) break;
         const r = await fetch(cur, {
           method: "HEAD",
           redirect: "manual",
-          headers: { "User-Agent": "Twitterbot/1.0" },
-          signal: AbortSignal.timeout(3000),
+          headers: { "User-Agent": UA_LINE },
+          signal: AbortSignal.timeout(5000),
         }).catch(() => null);
         const loc = r?.headers.get("location");
         if (!loc) break;
@@ -56,74 +57,67 @@ export async function POST(req: Request) {
 
     const pageUrl = `https://item.rakuten.co.jp/${shopCode}/${itemId}/`;
 
-    // --- 2) HTMLを取得（2回だけ試す）---
-    const tries = [
-      { ua: "Twitterbot/1.0", label: "twitterbot" },
-      {
-        ua: "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
-        label: "facebook",
+    // --- 2) HTMLを取得（LINE の UA のみ・10秒まで待つ）---
+    const res = await fetch(pageUrl, {
+      cache: "no-store",
+      redirect: "follow",
+      headers: {
+        "User-Agent": UA_LINE,
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "ja",
       },
-    ];
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => null);
 
-    let html = "";
-    let via = "";
-    let lastStatus = 0;
-    let lastLen = 0;
-
-    for (const t of tries) {
-      if (Date.now() - started > 18000) break;
-
-      const res = await fetch(pageUrl, {
-        cache: "no-store",
-        redirect: "follow",
-        headers: {
-          "User-Agent": t.ua,
-          Accept: "text/html,application/xhtml+xml",
-          "Accept-Language": "ja",
-        },
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => null);
-
-      if (!res) continue;
-      lastStatus = res.status;
-      if (!res.ok) continue;
-
-      const buf = Buffer.from(await res.arrayBuffer());
-      lastLen = buf.length;
-      if (buf.length < 1000) continue;
-
-      const head = buf.subarray(0, 2000).toString("latin1");
-      let cs = (
-        /charset=["']?([\w-]+)/i.exec(res.headers.get("content-type") ?? "")?.[1] ??
-        /charset=["']?([\w-]+)/i.exec(head)?.[1] ??
-        "utf-8"
-      ).toLowerCase();
-      if (cs === "shift_jis" || cs === "sjis") cs = "shift-jis";
-      if (cs === "euc_jp") cs = "euc-jp";
-
-      try {
-        html = new TextDecoder(cs).decode(buf);
-      } catch {
-        html = buf.toString("utf8");
-      }
-      via = t.label;
-      break;
-    }
-
-    if (!html) {
+    if (!res || !res.ok) {
       return NextResponse.json(
-        {
-          error: `楽天が情報を返しませんでした（HTTP ${lastStatus} / ${lastLen}バイト）`,
-        },
+        { error: `楽天が応答しませんでした（HTTP ${res?.status ?? 0}）` },
         { status: 400 }
       );
     }
 
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 1000) {
+      return NextResponse.json(
+        { error: `楽天が空の応答を返しました（${buf.length}バイト）` },
+        { status: 400 }
+      );
+    }
+
+    // --- 3) 文字コードを判定してデコード（楽天は EUC-JP が多い）---
+    const head = buf.subarray(0, 3000).toString("latin1");
+    let cs = (
+      /charset=["']?([\w-]+)/i.exec(res.headers.get("content-type") ?? "")?.[1] ??
+      /charset=["']?([\w-]+)/i.exec(head)?.[1] ??
+      "euc-jp"
+    ).toLowerCase();
+    if (cs === "shift_jis" || cs === "sjis" || cs === "x-sjis") cs = "shift-jis";
+    if (cs === "euc_jp" || cs === "eucjp") cs = "euc-jp";
+
+    let html = "";
+    // 宣言された文字コードで試し、文字化けしていたら他も試す
+    for (const enc of [cs, "euc-jp", "shift-jis", "utf-8"]) {
+      try {
+        const t = new TextDecoder(enc, { fatal: false }).decode(buf);
+        // 置換文字(U+FFFD)が多すぎる場合は失敗とみなす
+        const bad = (t.match(/\uFFFD/g) ?? []).length;
+        if (bad < 20) {
+          html = t;
+          break;
+        }
+        if (!html) html = t; // 最後の手段として保持
+      } catch {
+        /* 次の候補へ */
+      }
+    }
+
+    if (!html) html = buf.toString("utf8");
+
     return NextResponse.json({
       pageUrl,
       postUrl: input,
-      html: html.slice(0, 200000),
-      via,
+      html: html.slice(0, 250000),
+      charset: cs,
       ms: Date.now() - started,
     });
   } catch (e) {
