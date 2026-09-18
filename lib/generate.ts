@@ -1,5 +1,6 @@
 import { getVault } from "./vault";
 import type { Product } from "./rakuten";
+import { pickHashtags } from "./hashtags";
 
 export type Scores = { hook: number; clarity: number; trust: number; click: number; spam: number };
 export type Generated = { x: string; threads: string; scores: Scores };
@@ -237,6 +238,8 @@ const EXEMPLAR: Msg = {
 
 export async function generatePost(p: Product, hookIndex: number): Promise<Generated> {
   const hookType = HOOK_TYPES[hookIndex % HOOK_TYPES.length];
+  // ハッシュタグは商品カテゴリから機械的に選ぶ（AIに任せると毎回ぶれる）
+  const tags = pickHashtags(p.name, p.features, p.priceValue);
   // 文体を確実に伝えるため正解例を1組だけ添える
   const raw = await chat([
     { role: "system", content: SYSTEM },
@@ -256,8 +259,14 @@ export async function generatePost(p: Product, hookIndex: number): Promise<Gener
     }
     parsed = salvaged;
   }
-  const x = enforceTail(capEmoji(parsed.x ?? "", 3), p.affiliateUrl);
-  const threads = enforceTail(capEmoji(parsed.threads ?? "", 3), p.affiliateUrl);
+  const x = enforceTail(
+    replaceHashtags(capEmoji(parsed.x ?? "", 3), tags),
+    p.affiliateUrl
+  );
+  const threads = enforceTail(
+    replaceHashtags(capEmoji(parsed.threads ?? "", 3), tags),
+    p.affiliateUrl
+  );
 
   // スコアは同じ応答に含めてもらう（別呼び出しにすると時間が倍かかる）
   const clamp = (n: unknown) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
@@ -321,6 +330,30 @@ function salvage(raw: string): { x?: string; threads?: string; scores?: Partial<
   }
 
   return { x: grab("x"), threads: grab("threads"), scores };
+}
+
+/** AIが付けたハッシュタグを、選定したものに差し替える */
+function replaceHashtags(text: string, tags: string[]): string {
+  // ハッシュタグ行を取り除く
+  const kept = text
+    .split("\n")
+    .filter((l) => !/^\s*#\S/.test(l.trim()))
+    .map((l) => l.replace(/#[^\s#]+/g, "").replace(/[ \t]+$/, ""));
+
+  const lines = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim().split("\n");
+
+  // 末尾のリンク行・開示文を分離する
+  const tail: string[] = [];
+  while (lines.length) {
+    const last = lines[lines.length - 1].trim();
+    if (/^https?:\/\//.test(last) || /^※/.test(last)) {
+      tail.unshift(lines.pop()!);
+    } else if (last === "") {
+      lines.pop();
+    } else break;
+  }
+
+  return [...lines, "", tags.join(" "), ...tail].join("\n");
 }
 
 /** リンクと開示文の欠落を機械的に補正する（生成の揺れに対する保険） */
